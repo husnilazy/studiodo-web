@@ -7,15 +7,17 @@ import { Icon } from "@/components/Icon";
 import { Spinner } from "@/components/Spinner";
 import { formatRupiah } from "@/lib/format";
 import { METHOD_LABEL, type PaymentMethod, type PosCatalog, type PosItem, type PosOrder, type PosTicket } from "@/lib/posTypes";
-import { posAction } from "@/app/portal/kasir/actions";
+import { usePos } from "@/components/pos/PosApi";
+import { ALL_BOOTHS, BoothScopePicker, scopeReady, type BoothScopeValue } from "@/components/BoothScopePicker";
 
 const field = "h-11 w-full rounded-2xl border-0 bg-[var(--soft)] px-4 text-[14.5px] text-foreground outline-none focus:ring-2 focus:ring-accent/40";
 const card = "rounded-[22px] bg-[var(--card)] ring-1 ring-[var(--card-edge)]";
 
 type Line = PosItem & { key: string };
-type Tab = "package" | "print" | "frame" | "product" | "custom";
+type Tab = "package" | "credit" | "print" | "frame" | "product" | "custom";
 
-export function OpenShiftForm() {
+export function OpenShiftForm({ boothId = null, askName = true }: { boothId?: string | null; askName?: boolean }) {
+  const { call } = usePos();
   const router = useRouter();
   const [name, setName] = useState("");
   const [cash, setCash] = useState("");
@@ -24,7 +26,7 @@ export function OpenShiftForm() {
   const submit = () => {
     setError(null);
     start(async () => {
-      const r = await posAction("POST", "/api/pos/shifts/open", { cashierName: name, openingCash: Number(cash) || 0 });
+      const r = await call("POST", "/api/pos/shifts/open", { cashierName: name, openingCash: Number(cash) || 0, boothId });
       if (!r.ok) return setError(r.error);
       router.refresh();
     });
@@ -35,17 +37,22 @@ export function OpenShiftForm() {
       <h2 className="mt-4 font-display text-[22px] tracking-tight">Buka shift kasir</h2>
       <p className="mt-1 text-[14px] leading-relaxed text-muted">Catat nama kasir dan uang modal di laci. Semua transaksi sampai shift ditutup akan masuk ke laporan kas shift ini.</p>
       <div className="mt-5 flex flex-col gap-3">
-        <label className="text-[13px] font-semibold">Nama kasir<input className={`${field} mt-1.5 font-normal`} value={name} onChange={(e) => setName(e.target.value)} placeholder="mis. Dina" maxLength={60} /></label>
+        {askName && <label className="text-[13px] font-semibold">Nama kasir<input className={`${field} mt-1.5 font-normal`} value={name} onChange={(e) => setName(e.target.value)} placeholder="mis. Dina" maxLength={60} /></label>}
         <label className="text-[13px] font-semibold">Modal awal di laci (Rp)<input className={`${field} mt-1.5 font-normal`} inputMode="numeric" placeholder="0" value={cash} onChange={(e) => setCash(e.target.value.replace(/\D/g, ""))} /></label>
         {error && <div role="alert" className="text-[13px] text-[#a12626]">{error}</div>}
-        <button type="button" disabled={pending || !name.trim()} onClick={submit} className="btn btn-primary mt-1 px-6 py-3.5 text-[15px] disabled:opacity-50">{pending && <Spinner />}Buka shift</button>
+        <button type="button" disabled={pending || (askName && !name.trim())} onClick={submit} className="btn btn-primary mt-1 px-6 py-3.5 text-[15px] disabled:opacity-50">{pending && <Spinner />}Buka shift</button>
       </div>
     </div>
   );
 }
 
 export function PosTerminal({ catalog }: { catalog: PosCatalog }) {
+  const { call, home, receipt } = usePos();
   const router = useRouter();
+  const role = catalog.me?.role ?? "owner";
+  const boothId = catalog.boothId ?? null;
+  const [credit, setCredit] = useState("");
+  const [scope, setScope] = useState<BoothScopeValue>(ALL_BOOTHS);
   const [tab, setTab] = useState<Tab>("package");
   const [lines, setLines] = useState<Line[]>([]);
   const [discount, setDiscount] = useState("");
@@ -66,17 +73,20 @@ export function PosTerminal({ catalog }: { catalog: PosCatalog }) {
   const disc = Math.min(subtotal, discRaw);
   const total = subtotal - disc;
   const cash = Number(received) || 0;
-  const hasBooth = lines.some((l) => l.type === "package" || l.type === "print");
+  const hasBooth = lines.some((l) => l.type === "package" || l.type === "print" || l.type === "credit");
+  // A booth drawer's codes work on that booth; only the shared drawer asks (the API applies the same default).
+  const askScope = role === "owner" && !boothId && lines.some((l) => l.type === "package" || l.type === "print" || l.type === "credit" || l.type === "frame");
   const hasFrame = lines.some((l) => l.type === "frame");
   const hasPackage = lines.some((l) => l.type === "package");
   const quick = useMemo(() => [...new Set([total, ...[20000, 50000, 100000, 200000].filter((v) => v > total)].filter((v) => v > 0))].slice(0, 5), [total]);
 
-  if (!catalog.shift) return <OpenShiftForm />;
+  if (!catalog.shift) return <OpenShiftForm boothId={boothId} askName={role === "owner"} />;
 
   const add = (item: Omit<PosItem, "qty">) => {
     setError(null);
     setLines((prev) => {
-      const key = `${item.type}:${item.refId ?? item.name}:${item.unitPrice}`;
+      // Every quick cash invoice is its own line (the API sells one of each).
+      const key = item.type === "credit" ? `credit:${Date.now()}` : `${item.type}:${item.refId ?? item.name}:${item.unitPrice}`;
       const i = prev.findIndex((l) => l.key === key);
       if (i >= 0) return prev.map((l, n) => (n === i ? { ...l, qty: Math.min(99, l.qty + 1) } : l));
       return [...prev, { ...item, qty: 1, key }];
@@ -90,13 +100,15 @@ export function PosTerminal({ catalog }: { catalog: PosCatalog }) {
     if (!lines.length) return setError("Keranjang masih kosong.");
     if (hasFrame && !hasPackage) return setError("Frame custom harus dibeli bersama paket foto. Tambahkan paket dulu.");
     if (method === "cash" && cash < total) return setError("Uang diterima kurang dari total.");
+    if (askScope && !scopeReady(scope)) return setError("Pilih booth tempat kode ini berlaku.");
     start(async () => {
       let ticket: PosTicket | null = null;
       if (makeTicket && hasBooth) {
-        const t = await posAction<PosTicket>("POST", "/api/pos/queue", { customerName: name, customerWhatsapp: wa });
+        const t = await call<PosTicket>("POST", "/api/pos/queue", { customerName: name, customerWhatsapp: wa });
         if (t.ok) ticket = t.data;
       }
-      const r = await posAction<PosOrder>("POST", "/api/pos/orders", {
+      const r = await call<PosOrder>("POST", "/api/pos/orders", {
+        boothId, ...(askScope ? scope : {}),
         items: lines.map(({ type, refId, name: n, qty, unitPrice }) => ({ type, refId, name: n, qty, unitPrice })),
         discount: disc, paymentMethod: method, cashReceived: method === "cash" ? cash : undefined,
         customerName: name, customerWhatsapp: wa, queueTicketId: ticket?.id,
@@ -106,7 +118,7 @@ export function PosTerminal({ catalog }: { catalog: PosCatalog }) {
     });
   };
 
-  const tabs: { id: Tab; label: string }[] = [{ id: "package", label: "Paket foto" }, { id: "print", label: "Cetak tambahan" }, { id: "frame", label: "Frame custom" }, { id: "product", label: "Produk" }, { id: "custom", label: "Item bebas" }];
+  const tabs: { id: Tab; label: string }[] = [{ id: "package", label: "Paket foto" }, { id: "credit", label: "Invoice cash" }, { id: "print", label: "Cetak tambahan" }, { id: "frame", label: "Frame custom" }, { id: "product", label: "Produk" }, { id: "custom", label: "Item bebas" }];
   const q = search.trim().toLowerCase();
   const match = (t: string) => !q || t.toLowerCase().includes(q);
   const prints = catalog.packages.flatMap((p) => p.prints.map((x) => ({ ...x, pkg: p.name }))).filter((x) => match(x.name) || match(x.pkg));
@@ -120,21 +132,29 @@ export function PosTerminal({ catalog }: { catalog: PosCatalog }) {
       <section className="flex min-w-0 flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-muted">
           <span className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-[#22c58b]" />Shift berjalan · kasir <b className="text-foreground">{catalog.shift.cashierName}</b></span>
-          <Link href="/portal/kasir/shift" className="font-semibold text-accent hover:underline">Tutup shift →</Link>
+          <Link href={`${home}/shift`} className="font-semibold text-accent hover:underline">Tutup shift →</Link>
         </div>
         <div className="flex gap-1.5 overflow-x-auto" role="tablist">
           {tabs.map((t) => <button key={t.id} role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)} className={`shrink-0 rounded-full px-4 py-2 text-[13.5px] font-semibold transition ${tab === t.id ? "bg-accent text-white" : "bg-[var(--card)] text-muted ring-1 ring-[var(--card-edge)] hover:text-foreground"}`}>{t.label}</button>)}
         </div>
 
-        {tab !== "custom" && <input className={field} type="search" placeholder="Cari item…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Cari item" />}
+        {tab !== "custom" && tab !== "credit" && <input className={field} type="search" placeholder="Cari item…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Cari item" />}
 
+        {tab === "credit" && (
+          <form className={`${card} flex flex-col gap-3 p-5 sm:max-w-[460px]`} onSubmit={(e) => { e.preventDefault(); if (!Number(credit)) return; add({ type: "credit", name: "Invoice cash (bayar di booth)", unitPrice: Number(credit) }); setCredit(""); }}>
+            <p className="text-[13.5px] leading-relaxed text-muted">Terima uang berapa pun; pelanggan mendapat kode sekali pakai untuk bayar di booth.</p>
+            <label className="text-[13px] font-semibold">Nominal diterima (Rp)<input className={`${field} mt-1.5 font-normal`} inputMode="numeric" value={credit} onChange={(e) => setCredit(e.target.value.replace(/\D/g, ""))} placeholder="mis. 30000" /></label>
+            <button type="submit" disabled={!Number(credit)} className="btn btn-primary px-6 py-3 text-[14.5px] disabled:opacity-50">Tambah ke keranjang</button>
+          </form>
+        )}
         {tab === "package" && (
           <Grid empty={catalog.packages.length === 0 || !catalog.packages.some((p) => match(p.name))} hint="Belum ada paket foto aktif. Buat dulu di menu Paket foto.">
             {catalog.packages.filter((p) => match(p.name)).map((p) => <Tile key={p.id} title={p.name} sub={`${p.photoCount} foto${p.prints.length ? ` · ${p.prints.length} add-on` : ""}`} price={p.price} onClick={() => add({ type: "package", refId: p.id, name: p.name, unitPrice: p.price })} />)}
           </Grid>
         )}
         {tab === "print" && (
-          <Grid empty={prints.length === 0} hint={<>{q ? "Tidak ada add-on yang cocok." : <>Belum ada add-on. Tambahkan di <Link className="font-semibold text-accent" href="/portal/paket">Paket foto</Link> (bagian Add-on saat mengubah paket), mis. Cetak tambahan 4R.</>}</>}>
+          <Grid empty={prints.length === 0 && !catalog.extraPrint} hint={<>{q ? "Tidak ada add-on yang cocok." : <>Belum ada add-on. Tambahkan di <Link className="font-semibold text-accent" href="/portal/paket">Paket foto</Link> (bagian Add-on saat mengubah paket), mis. Cetak tambahan 4R.</>}</>}>
+            {catalog.extraPrint && match(catalog.extraPrint.name) && <Tile title={catalog.extraPrint.name} sub="Per lembar · semua paket" price={catalog.extraPrint.price} onClick={() => add({ type: "print", refId: catalog.extraPrint!.key, name: catalog.extraPrint!.name, unitPrice: catalog.extraPrint!.price })} />}
             {prints.map((x) => <Tile key={x.key} title={x.name} sub={`Add-on · ${x.pkg}`} price={x.price} onClick={() => add({ type: "print", refId: x.key, name: `${x.name} (${x.pkg})`, unitPrice: x.price })} />)}
           </Grid>
         )}
@@ -167,7 +187,7 @@ export function PosTerminal({ catalog }: { catalog: PosCatalog }) {
                 <div className="flex items-center gap-1.5">
                   <button type="button" aria-label="Kurangi" onClick={() => bump(l.key, -1)} className="grid h-7 w-7 place-items-center rounded-full bg-[var(--card)] text-[15px] font-bold ring-1 ring-[var(--card-edge)]">−</button>
                   <span className="w-5 text-center text-[13.5px] font-semibold tabular-nums">{l.qty}</span>
-                  <button type="button" aria-label="Tambah" onClick={() => bump(l.key, 1)} className="grid h-7 w-7 place-items-center rounded-full bg-[var(--card)] text-[15px] font-bold ring-1 ring-[var(--card-edge)]">+</button>
+                  <button type="button" aria-label="Tambah" disabled={l.type === "credit" || l.type === "frame"} onClick={() => bump(l.key, 1)} className="disabled:opacity-30 grid h-7 w-7 place-items-center rounded-full bg-[var(--card)] text-[15px] font-bold ring-1 ring-[var(--card-edge)]">+</button>
                 </div>
                 <div className="w-[84px] text-right text-[13.5px] font-semibold tabular-nums">{formatRupiah(l.unitPrice * l.qty)}</div>
               </li>
@@ -205,11 +225,12 @@ export function PosTerminal({ catalog }: { catalog: PosCatalog }) {
             {cash > 0 && <div className={`text-[13.5px] font-semibold ${cash >= total ? "text-[#0f6b45]" : "text-[#a12626]"}`}>{cash >= total ? `Kembalian ${formatRupiah(cash - total)}` : `Kurang ${formatRupiah(total - cash)}`}</div>}
           </div>
         )}
+        {askScope && <BoothScopePicker booths={catalog.booths} value={scope} onChange={setScope} label="Kode booth berlaku di" />}
         {error && <div role="alert" className="rounded-2xl bg-[#ffe3e3] px-4 py-2.5 text-[13px] text-[#a12626]">{error}</div>}
         <button type="button" disabled={pending || lines.length === 0} onClick={pay} className="btn btn-primary w-full px-6 py-4 text-[16px] disabled:opacity-50">{pending && <Spinner />}Bayar {formatRupiah(total)}</button>
       </aside>
 
-      {done && <SuccessModal done={done} onNew={() => { setDone(null); reset(); router.refresh(); }} />}
+      {done && <SuccessModal done={done} receipt={receipt} onNew={() => { setDone(null); reset(); setScope(ALL_BOOTHS); router.refresh(); }} />}
     </div>
   );
 }
@@ -232,7 +253,7 @@ function Tile({ title, sub, price, onClick }: { title: string; sub: string; pric
   );
 }
 
-function SuccessModal({ done, onNew }: { done: { order: PosOrder; ticket: PosTicket | null }; onNew: () => void }) {
+function SuccessModal({ done, receipt, onNew }: { done: { order: PosOrder; ticket: PosTicket | null }; receipt: string; onNew: () => void }) {
   const { order, ticket } = done;
   const [copied, setCopied] = useState(false);
   return (
@@ -253,7 +274,7 @@ function SuccessModal({ done, onNew }: { done: { order: PosOrder; ticket: PosTic
         )}
         {ticket && <div className="mt-3 rounded-2xl bg-[var(--soft)] p-3.5 text-[14px]">Nomor antrian <b className="ml-1 font-display text-[22px] tracking-tight">{ticket.label}</b></div>}
         <div className="mt-6 grid grid-cols-2 gap-2.5">
-          <Link href={`/struk-kasir/${order.id}`} target="_blank" className="btn glass rounded-full! px-5 py-3.5 text-[14.5px]">Cetak struk</Link>
+          <Link href={`${receipt}/${order.id}`} target="_blank" className="btn glass rounded-full! px-5 py-3.5 text-[14.5px]">Cetak struk</Link>
           <button type="button" onClick={onNew} className="btn btn-primary px-5 py-3.5 text-[14.5px]">Transaksi baru</button>
         </div>
       </div>

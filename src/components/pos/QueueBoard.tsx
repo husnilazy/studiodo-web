@@ -3,25 +3,26 @@
 import { useCallback, useEffect, useState, useTransition } from "react";
 import { Spinner } from "@/components/Spinner";
 import type { PosTicket } from "@/lib/posTypes";
-import { posAction } from "@/app/portal/kasir/actions";
+import { usePos } from "@/components/pos/PosApi";
 
 const field = "h-11 rounded-2xl border-0 bg-[var(--soft)] px-4 text-[14.5px] text-foreground outline-none focus:ring-2 focus:ring-accent/40";
 const card = "rounded-[22px] bg-[var(--card)] ring-1 ring-[var(--card-edge)]";
 const btn = "rounded-full px-3.5 py-2 text-[12.5px] font-semibold transition disabled:opacity-50";
 const waited = (iso: string) => { const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000)); return m < 1 ? "baru" : `${m} mnt`; };
 
-export function QueueBoard({ initial, booths }: { initial: PosTicket[]; booths: { id: string; label: string }[] }) {
+export function QueueBoard({ initial, booths, drawer = "" }: { initial: PosTicket[]; booths: { id: string; label: string }[]; drawer?: string }) {
+  const { call } = usePos();
   const [tickets, setTickets] = useState(initial);
-  const [booth, setBooth] = useState<string>(booths[0]?.id ?? "");
+  const [booth, setBooth] = useState<string>(drawer || booths[0]?.id || "");
   const [form, setForm] = useState({ name: "", wa: "", size: "1" });
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
   const boothName = (id: string | null) => booths.find((b) => b.id === id)?.label ?? null;
 
   const refresh = useCallback(async () => {
-    const r = await posAction<PosTicket[]>("GET", "/api/pos/queue");
+    const r = await call<PosTicket[]>("GET", "/api/pos/queue");
     if (r.ok) setTickets(r.data);
-  }, []);
+  }, [call]);
 
   // The board is shared by whoever is at the counter, so it re-reads every few seconds (paused while the tab is hidden).
   useEffect(() => {
@@ -34,7 +35,7 @@ export function QueueBoard({ initial, booths }: { initial: PosTicket[]; booths: 
     start(async () => { const r = await fn(); if (!r.ok) setError(r.error ?? "Gagal"); await refresh(); });
   };
   const setStatus = (t: PosTicket, status: PosTicket["status"], withBooth = false) =>
-    run(() => posAction("PATCH", `/api/pos/queue/${t.id}`, { status, ...(withBooth && booth ? { kioskKeyId: booth } : {}) }));
+    run(() => call("PATCH", `/api/pos/queue/${t.id}`, { status, ...(withBooth && booth ? { kioskKeyId: booth } : {}) }));
 
   const waiting = tickets.filter((t) => t.status === "waiting");
   const active = tickets.filter((t) => t.status === "called" || t.status === "serving");
@@ -46,10 +47,10 @@ export function QueueBoard({ initial, booths }: { initial: PosTicket[]; booths: 
         <label className="text-[12.5px] font-semibold">Nama<input className={`${field} mt-1 block w-[170px] font-normal`} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="opsional" maxLength={80} /></label>
         <label className="text-[12.5px] font-semibold">WhatsApp<input className={`${field} mt-1 block w-[160px] font-normal`} inputMode="tel" value={form.wa} onChange={(e) => setForm({ ...form, wa: e.target.value })} placeholder="opsional" maxLength={20} /></label>
         <label className="text-[12.5px] font-semibold">Orang<input className={`${field} mt-1 block w-[80px] font-normal`} inputMode="numeric" value={form.size} onChange={(e) => setForm({ ...form, size: e.target.value.replace(/\D/g, "") })} /></label>
-        <button type="button" disabled={pending} onClick={() => run(async () => { const r = await posAction("POST", "/api/pos/queue", { customerName: form.name, customerWhatsapp: form.wa, partySize: Number(form.size) || 1 }); if (r.ok) setForm({ name: "", wa: "", size: "1" }); return r; })} className="btn btn-primary px-6 py-3 text-[14px]">Ambil nomor</button>
+        <button type="button" disabled={pending} onClick={() => run(async () => { const r = await call("POST", "/api/pos/queue", { customerName: form.name, customerWhatsapp: form.wa, partySize: Number(form.size) || 1 }); if (r.ok) setForm({ name: "", wa: "", size: "1" }); return r; })} className="btn btn-primary px-6 py-3 text-[14px]">Ambil nomor</button>
         <div className="ml-auto flex items-end gap-2">
           {booths.length > 0 && <label className="text-[12.5px] font-semibold">Ke booth<select className={`${field} mt-1 block font-normal`} value={booth} onChange={(e) => setBooth(e.target.value)}>{booths.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}</select></label>}
-          <button type="button" disabled={pending || waiting.length === 0} onClick={() => run(() => posAction("POST", "/api/pos/queue/next", booth ? { kioskKeyId: booth } : {}))} className="btn px-6 py-3 text-[14px] font-semibold ring-2 ring-accent/40 disabled:opacity-50">{pending && <Spinner />}Panggil berikutnya</button>
+          <button type="button" disabled={pending || waiting.length === 0} onClick={() => run(() => call("POST", "/api/pos/queue/next", booth ? { kioskKeyId: booth } : {}))} className="btn px-6 py-3 text-[14px] font-semibold ring-2 ring-accent/40 disabled:opacity-50">{pending && <Spinner />}Panggil berikutnya</button>
         </div>
       </div>
       {error && <div role="alert" className="rounded-2xl bg-[#ffe3e3] px-4 py-2.5 text-[13px] text-[#a12626]">{error}</div>}

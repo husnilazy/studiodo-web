@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { Spinner } from "@/components/Spinner";
 import { formatRupiah } from "@/lib/format";
 import { METHOD_LABEL, type PosShift } from "@/lib/posTypes";
-import { posAction } from "@/app/portal/kasir/actions";
+import { usePos } from "@/components/pos/PosApi";
 
 const field = "h-11 w-full rounded-2xl border-0 bg-[var(--soft)] px-4 text-[14.5px] text-foreground outline-none focus:ring-2 focus:ring-accent/40";
 const card = "rounded-[22px] bg-[var(--card)] ring-1 ring-[var(--card-edge)]";
@@ -18,6 +18,7 @@ function Breakdown({ s }: { s: PosShift }) {
       <Line label="Modal awal" value={formatRupiah(s.openingCash)} />
       <Line label={`Transaksi (${s.orderCount})`} value={formatRupiah(s.salesTotal)} />
       {Object.entries(s.salesByMethod).filter(([, v]) => v > 0).map(([m, v]) => <Line key={m} label={`· ${METHOD_LABEL[m] ?? m}`} value={formatRupiah(v)} muted />)}
+      {(s.offlineCash ?? 0) > 0 && <Line label="Cash sesi offline (dikonfirmasi)" value={formatRupiah(s.offlineCash ?? 0)} />}
       <Line label="Refund" value={s.refundTotal > 0 ? `-${formatRupiah(s.refundTotal)}` : formatRupiah(0)} />
       <Line label="Seharusnya ada di laci" value={formatRupiah(s.expectedCash)} bold />
     </dl>
@@ -27,7 +28,8 @@ function Line({ label, value, bold, muted }: { label: string; value: string; bol
   return <div className={`flex items-center justify-between gap-3 ${muted ? "text-muted" : ""}`}><dt className={bold ? "font-semibold" : "text-muted"}>{label}</dt><dd className={`tabular-nums ${bold ? "font-semibold" : ""}`}>{value}</dd></div>;
 }
 
-export function ShiftPanel({ current, history }: { current: PosShift | null; history: PosShift[] }) {
+export function ShiftPanel({ current, history, boothId = null }: { current: PosShift | null; history: PosShift[]; boothId?: string | null }) {
+  const { call, home } = usePos();
   const router = useRouter();
   const [counted, setCounted] = useState("");
   const [note, setNote] = useState("");
@@ -39,7 +41,7 @@ export function ShiftPanel({ current, history }: { current: PosShift | null; his
   const close = () => {
     setError(null);
     start(async () => {
-      const r = await posAction<PosShift>("POST", "/api/pos/shifts/close", { countedCash: Number(counted), note });
+      const r = await call<PosShift>("POST", "/api/pos/shifts/close", { countedCash: Number(counted), note, boothId });
       if (!r.ok) return setError(r.error);
       setClosed(r.data); setCounted(""); setNote("");
       router.refresh();
@@ -58,7 +60,7 @@ export function ShiftPanel({ current, history }: { current: PosShift | null; his
           <>
             <h2 className="font-display text-[20px] tracking-tight">Tidak ada shift berjalan</h2>
             <p className="text-[14px] leading-relaxed text-muted">Buka shift baru dari halaman Kasir untuk mulai menerima transaksi.</p>
-            <Link href="/portal/kasir" className="btn btn-primary self-start px-6 py-3 text-[14.5px]">Ke halaman kasir</Link>
+            <Link href={home} className="btn btn-primary self-start px-6 py-3 text-[14.5px]">Ke halaman kasir</Link>
           </>
         ) : (
           <>

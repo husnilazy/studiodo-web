@@ -111,6 +111,8 @@ export type VoucherRow = {
   expiresAt: string | null;
   voucherType: "discount" | "cash";
   cashAmount: string | null;
+  boothScope?: "all" | "selected";
+  boothIds?: string[];
 };
 
 export type FrameRow = {

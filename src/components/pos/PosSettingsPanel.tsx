@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { Spinner } from "@/components/Spinner";
 import { formatRupiah } from "@/lib/format";
 import type { PosProduct, PosSettings } from "@/lib/posTypes";
-import { posAction } from "@/app/portal/kasir/actions";
+import { usePos } from "@/components/pos/PosApi";
 
 const field = "h-11 w-full rounded-2xl border-0 bg-[var(--soft)] px-4 text-[14.5px] text-foreground outline-none focus:ring-2 focus:ring-accent/40";
 const card = "rounded-[22px] bg-[var(--card)] ring-1 ring-[var(--card-edge)]";
@@ -20,6 +20,7 @@ export function PosSettingsPanel({ products, settings }: { products: PosProduct[
 }
 
 function Products({ products }: { products: PosProduct[] }) {
+  const { call: posAction } = usePos();
   const router = useRouter();
   const [draft, setDraft] = useState({ name: "", price: "" });
   const [error, setError] = useState<string | null>(null);
@@ -54,6 +55,7 @@ function Products({ products }: { products: PosProduct[] }) {
 }
 
 function Settings({ settings }: { settings: PosSettings }) {
+  const { call: posAction } = usePos();
   const router = useRouter();
   const [s, setS] = useState({ header: settings.receiptHeader, footer: settings.receiptFooter, prefix: settings.queuePrefix, pin: "" });
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -76,7 +78,7 @@ function Settings({ settings }: { settings: PosSettings }) {
       <label className="text-[13px] font-semibold">Awalan nomor antrian<input className={`${field} mt-1.5 w-[100px] font-normal`} value={s.prefix} onChange={(e) => setS({ ...s, prefix: e.target.value.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 3) })} /></label>
       <div className="rounded-2xl bg-[var(--soft)] p-4">
         <div className="flex items-center justify-between gap-3"><h3 className="text-[14px] font-semibold">PIN supervisor</h3><span className={`rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold ${settings.hasPin ? "bg-[#dff7ec] text-[#0f6b45]" : "bg-[#fff3d6] text-[#7a5a00]"}`}>{settings.hasPin ? "Aktif" : "Belum diatur"}</span></div>
-        <p className="mt-1 text-[12.5px] leading-relaxed text-muted">Dengan PIN, refund hanya bisa diproses oleh yang tahu PIN. Tanpa PIN, siapa pun yang membuka kasir bisa refund.</p>
+        <p className="mt-1 text-[12.5px] leading-relaxed text-muted">Dengan PIN, refund hanya bisa diproses oleh yang tahu PIN. Tanpa PIN, siapa pun yang membuka kasir dengan akun pemilik bisa refund, dan akun kasir tidak bisa refund sama sekali.</p>
         <div className="mt-3 flex flex-wrap gap-2">
           <input className={`${field} w-[180px]`} type="password" inputMode="numeric" autoComplete="new-password" placeholder={settings.hasPin ? "PIN baru" : "PIN 4–8 angka"} value={s.pin} onChange={(e) => setS({ ...s, pin: e.target.value.replace(/\D/g, "").slice(0, 8) })} />
           {settings.hasPin && <button type="button" disabled={pending} onClick={() => window.confirm("Hapus PIN supervisor? Refund tidak akan meminta PIN lagi.") && save({ clearPin: true })} className="rounded-full bg-[var(--card)] px-4 py-2 text-[12.5px] font-semibold text-muted ring-1 ring-[var(--card-edge)] hover:text-[#a12626]">Hapus PIN</button>}

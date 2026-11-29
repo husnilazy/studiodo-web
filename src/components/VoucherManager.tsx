@@ -4,7 +4,9 @@ import { useState, useTransition } from "react";
 import { Spinner } from "@/components/Spinner";
 import type { VoucherRow } from "@/lib/portalTypes";
 import { formatDate, formatRupiah } from "@/lib/format";
-import { bulkVouchersAction, createVoucherAction, deleteVoucherAction, setVoucherActiveAction, type VoucherInput } from "@/app/portal/voucher/actions";
+import { bulkVouchersAction, createVoucherAction, deleteVoucherAction, setVoucherActiveAction, setVoucherBoothsAction, type VoucherInput } from "@/app/portal/voucher/actions";
+import { ALL_BOOTHS, BoothScopePicker, scopeReady, scopeText, type BoothScopeValue } from "@/components/BoothScopePicker";
+import type { BoothOption } from "@/lib/financeTypes";
 
 const field =
   "w-full rounded-2xl border border-foreground/10 bg-panel/70 px-4 py-3 text-[15px] outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/25";
@@ -24,8 +26,9 @@ function status(v: VoucherRow): { text: string; tone: string } {
   return { text: "Aktif", tone: "bg-[#dff7ec] text-[#0f6b45]" };
 }
 
-function VoucherRowItem({ v }: { v: VoucherRow }) {
+function VoucherRowItem({ v, booths }: { v: VoucherRow; booths: BoothOption[] }) {
   const [pending, start] = useTransition();
+  const [editing, setEditing] = useState<BoothScopeValue | null>(null);
   const [error, setError] = useState<string | null>(null);
   const st = status(v);
   const run = (fn: () => Promise<{ ok: boolean; error?: string }>) => { setError(null); start(async () => { const r = await fn(); if (!r.ok) setError(r.error ?? "Gagal"); }); };
@@ -34,12 +37,20 @@ function VoucherRowItem({ v }: { v: VoucherRow }) {
       <div>
         <div className="flex items-center gap-2"><code className="text-[15px] font-semibold">{v.code}</code><span className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${st.tone}`}>{st.text}</span></div>
         <div className="text-[13px] text-muted">{discountLabel(v)} · dipakai {v.usedCount}{v.maxUses !== null ? ` dari ${v.maxUses}` : "×"}{v.expiresAt ? ` · sampai ${formatDate(v.expiresAt)}` : ""}</div>
+        <div className={`text-[13px] font-medium ${v.boothScope === "selected" ? "text-accent" : "text-muted"}`}>Berlaku di: {scopeText(v.boothScope, v.boothIds, booths)}</div>
         {error && <div role="alert" className="mt-1 text-[13px] text-[#a12626]">{error}</div>}
       </div>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={pending} className={smallBtn} aria-expanded={editing !== null} onClick={() => setEditing(editing ? null : { boothScope: v.boothScope === "selected" ? "selected" : "all", boothIds: (v.boothIds ?? []).filter((id) => booths.some((b) => b.id === id)) })}>Atur booth</button>
         {v.voucherType !== "cash" && <button type="button" disabled={pending} className={smallBtn} onClick={() => run(() => setVoucherActiveAction(v.id, !v.active))}>{v.active ? "Nonaktifkan" : "Aktifkan"}</button>}
         <button type="button" disabled={pending} className={`${smallBtn} hover:!text-[#a12626]`} onClick={() => window.confirm(`Hapus voucher ${v.code}?`) && run(() => deleteVoucherAction(v.id))}>Hapus</button>
       </div>
+      {editing && (
+        <div className="w-full rounded-2xl bg-foreground/[0.04] p-4">
+          <BoothScopePicker booths={booths} value={editing} onChange={setEditing} />
+          <button type="button" disabled={pending || !scopeReady(editing)} className="btn btn-primary mt-3 px-5 py-2 text-[13px] disabled:opacity-50" onClick={() => { const next = editing; run(async () => { const r = await setVoucherBoothsAction(v.id, next); if (r.ok) setEditing(null); return r; }); }}>Simpan booth</button>
+        </div>
+      )}
     </li>
   );
 }
@@ -47,16 +58,17 @@ function VoucherRowItem({ v }: { v: VoucherRow }) {
 type Draft = { code: string; discountType: VoucherInput["discountType"]; discountValue: string; maxUses: string; expiresAt: string; count: string; prefix: string };
 const EMPTY: Draft = { code: "", discountType: "percent", discountValue: "10", maxUses: "", expiresAt: "", count: "20", prefix: "PROMO" };
 
-export function VoucherManager({ vouchers, report }: { vouchers: VoucherRow[]; report: { totalRedemptions: number; totalDiscountGiven: number; totalRevenueAfterDiscount: number } }) {
+export function VoucherManager({ vouchers, booths, report }: { vouchers: VoucherRow[]; booths: BoothOption[]; report: { totalRedemptions: number; totalDiscountGiven: number; totalRevenueAfterDiscount: number } }) {
   const [d, setD] = useState<Draft>(EMPTY);
   const [mode, setMode] = useState<"single" | "bulk">("single");
+  const [scope, setScope] = useState<BoothScopeValue>(ALL_BOOTHS);
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [generated, setGenerated] = useState<string[] | null>(null);
   const [copied, setCopied] = useState(false);
   const set = <K extends keyof Draft>(k: K, v: Draft[K]) => setD((cur) => ({ ...cur, [k]: v }));
 
-  const input = (): VoucherInput => ({ code: d.code, discountType: d.discountType, discountValue: Number(d.discountValue) || 0, maxUses: d.maxUses.trim() ? Number(d.maxUses) : null, expiresAt: d.expiresAt || null });
+  const input = (): VoucherInput => ({ ...scope, code: d.code, discountType: d.discountType, discountValue: Number(d.discountValue) || 0, maxUses: d.maxUses.trim() ? Number(d.maxUses) : null, expiresAt: d.expiresAt || null });
   const submit = () => {
     setError(null);
     setGenerated(null);
@@ -122,6 +134,7 @@ export function VoucherManager({ vouchers, report }: { vouchers: VoucherRow[]; r
             <input type="date" value={d.expiresAt} onChange={(e) => set("expiresAt", e.target.value)} className={field} />
           </label>
         </div>
+        <div className="mt-4"><BoothScopePicker booths={booths} value={scope} onChange={setScope} /></div>
         {error && <p role="alert" className="mt-4 rounded-2xl bg-[#ffe3e3] px-4 py-3 text-sm text-[#a12626]">{error}</p>}
         {generated && (
           <div role="status" className="mt-4 rounded-2xl bg-[#dff7ec] p-4 text-sm text-[#0f6b45]">
@@ -130,7 +143,7 @@ export function VoucherManager({ vouchers, report }: { vouchers: VoucherRow[]; r
             <button type="button" className={`${smallBtn} mt-2`} onClick={() => { void navigator.clipboard?.writeText(generated.join("\n")); setCopied(true); setTimeout(() => setCopied(false), 1500); }}>{copied ? "Tersalin!" : "Salin semua"}</button>
           </div>
         )}
-        <button type="button" disabled={pending || (mode === "single" && !d.code.trim())} onClick={submit} className="btn btn-primary mt-5 px-7 py-3 disabled:opacity-60">{pending ? <><Spinner />Membuat…</> : mode === "single" ? "Buat voucher" : "Buat kode"}</button>
+        <button type="button" disabled={pending || !scopeReady(scope) || (mode === "single" && !d.code.trim())} onClick={submit} className="btn btn-primary mt-5 px-7 py-3 disabled:opacity-60">{pending ? <><Spinner />Membuat…</> : mode === "single" ? "Buat voucher" : "Buat kode"}</button>
         </div>
       </section>
 
@@ -139,7 +152,7 @@ export function VoucherManager({ vouchers, report }: { vouchers: VoucherRow[]; r
         <div className="fit-scroll dash-scroll px-6">
         {vouchers.length === 0 ? <p className="py-6 text-[15px] text-muted">Belum ada voucher.</p> : (
           <ul className="divide-y divide-[var(--card-edge)]">
-            {[...vouchers].reverse().map((v) => <VoucherRowItem key={`${v.id}-${v.active}`} v={v} />)}
+            {[...vouchers].reverse().map((v) => <VoucherRowItem key={`${v.id}-${v.active}`} v={v} booths={booths} />)}
           </ul>
         )}
         </div>

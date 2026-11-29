@@ -21,6 +21,9 @@ export default async function MasukPage({ searchParams }: PageProps<"/masuk">) {
         <LoginForm sessionExpired={sp.sesi === "habis"} forgotHref="/lupa-password?jenis=tenant" />
         {googleClientId && <div className="mt-5"><GoogleSignIn clientId={googleClientId} /></div>}
         <p className="mt-6 text-sm text-muted">
+          Kasir / crew? <Link href="/kru/masuk" className="font-semibold text-accent underline underline-offset-4">Masuk sebagai kasir</Link>
+        </p>
+        <p className="mt-2 text-sm text-muted">
           Belum punya akun? <Link href="/daftar" className="font-semibold text-accent underline underline-offset-4">Ajukan akun</Link>
         </p>
       </div>

@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { Spinner } from "@/components/Spinner";
 import { formatRupiah } from "@/lib/format";
 import { METHOD_LABEL, type PosOrder, type PosReport } from "@/lib/posTypes";
-import { posAction } from "@/app/portal/kasir/actions";
+import { usePos } from "@/components/pos/PosApi";
 
 const field = "h-11 w-full rounded-2xl border-0 bg-[var(--soft)] px-4 text-[14.5px] text-foreground outline-none focus:ring-2 focus:ring-accent/40";
 const card = "rounded-[22px] bg-[var(--card)] ring-1 ring-[var(--card-edge)]";
@@ -17,11 +17,12 @@ const STATUS: Record<string, { label: string; tone: string }> = {
   refunded: { label: "Di-refund", tone: "bg-[#ffe3e3] text-[#a12626]" },
 };
 
-export function OrdersPanel({ orders, report, hasPin }: { orders: PosOrder[]; report: PosReport; hasPin: boolean }) {
+export function OrdersPanel({ orders, report, hasPin, crew = false }: { orders: PosOrder[]; report: PosReport | null; hasPin: boolean; crew?: boolean }) {
   const [open, setOpen] = useState<PosOrder | null>(null);
-  const max = Math.max(1, ...report.daily.map((d) => d.sales));
+  const max = Math.max(1, ...(report?.daily ?? []).map((d) => d.sales));
   return (
     <div className="flex flex-col gap-4">
+      {report && <>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="Penjualan 14 hari" value={formatRupiah(report.sales)} />
         <Stat label="Refund" value={formatRupiah(report.refunds)} />
@@ -50,9 +51,10 @@ export function OrdersPanel({ orders, report, hasPin }: { orders: PosOrder[]; re
           {Object.keys(report.byMethod).length > 0 && <div className="mt-4 flex flex-wrap gap-1.5 border-t border-[var(--card-edge)] pt-3">{Object.entries(report.byMethod).map(([m, v]) => <span key={m} className="rounded-full bg-[var(--soft)] px-3 py-1 text-[12px] text-muted">{METHOD_LABEL[m] ?? m} <b className="text-foreground">{formatRupiah(v)}</b></span>)}</div>}
         </section>
       </div>
+      </>}
 
       <section className={`${card} p-5`}>
-        <h2 className="mb-3 font-display text-[17px] tracking-tight">Transaksi terbaru</h2>
+        <h2 className="mb-3 font-display text-[17px] tracking-tight">{crew ? "Penjualan 7 hari terakhir di booth ini" : "Transaksi terbaru"}</h2>
         {orders.length === 0 ? <p className="py-8 text-center text-[13.5px] text-muted">Belum ada transaksi kasir.</p> : (
           <ul className="divide-y divide-[var(--card-edge)]">
             {orders.map((o) => (
@@ -61,7 +63,7 @@ export function OrdersPanel({ orders, report, hasPin }: { orders: PosOrder[]; re
                   <span className="w-[150px] font-mono text-[12.5px]">{o.orderNumber}</span>
                   <span className="text-[12.5px] text-muted">{when(o.createdAt)}</span>
                   <span className="min-w-0 flex-1 truncate text-[13.5px] text-muted">{o.items.map((i) => `${i.qty}× ${i.name}`).join(", ")}</span>
-                  <span className="text-[12px] text-muted">{METHOD_LABEL[o.paymentMethod]}</span>
+                  <span className="text-[12px] text-muted">{METHOD_LABEL[o.paymentMethod]}{o.cashierName ? ` · ${o.cashierName}` : ""}</span>
                   <span className={`rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold ${STATUS[o.status].tone}`}>{STATUS[o.status].label}</span>
                   <span className="w-[100px] text-right text-[14px] font-semibold tabular-nums">{formatRupiah(o.total)}</span>
                 </button>
@@ -70,7 +72,7 @@ export function OrdersPanel({ orders, report, hasPin }: { orders: PosOrder[]; re
           </ul>
         )}
       </section>
-      {open && <OrderDialog order={open} hasPin={hasPin} onClose={() => setOpen(null)} />}
+      {open && <OrderDialog order={open} hasPin={hasPin} crew={crew} onClose={() => setOpen(null)} />}
     </div>
   );
 }
@@ -79,7 +81,8 @@ function Stat({ label, value, sub, accent }: { label: string; value: string; sub
   return <div className={`${card} p-4`}><div className="text-[12px] text-muted">{label}</div><div className={`mt-1 font-display text-[22px] font-semibold tracking-tight tabular-nums ${accent ? "text-accent" : ""}`}>{value}</div>{sub && <div className="text-[12px] text-muted">{sub}</div>}</div>;
 }
 
-function OrderDialog({ order, hasPin, onClose }: { order: PosOrder; hasPin: boolean; onClose: () => void }) {
+function OrderDialog({ order, hasPin, crew, onClose }: { order: PosOrder; hasPin: boolean; crew: boolean; onClose: () => void }) {
+  const { call, receipt } = usePos();
   const router = useRouter();
   const [picked, setPicked] = useState<Record<number, number>>({});
   const [reason, setReason] = useState("");
@@ -87,7 +90,7 @@ function OrderDialog({ order, hasPin, onClose }: { order: PosOrder; hasPin: bool
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [pending, start] = useTransition();
-  const refundable = order.status !== "refunded";
+  const refundable = order.status !== "refunded" && (!crew || hasPin);
   const ratio = order.subtotal > 0 ? order.total / order.subtotal : 1;
   const amount = Math.round(Object.entries(picked).reduce((s, [i, q]) => s + order.items[Number(i)].unitPrice * q, 0) * ratio);
 
@@ -95,7 +98,7 @@ function OrderDialog({ order, hasPin, onClose }: { order: PosOrder; hasPin: bool
     setError(null);
     start(async () => {
       const items = Object.entries(picked).filter(([, q]) => q > 0).map(([index, qty]) => ({ index: Number(index), qty }));
-      const r = await posAction<{ amount: number; voucher: string }>("POST", `/api/pos/orders/${order.id}/refund`, { items, reason, pin });
+      const r = await call<{ amount: number; voucher: string }>("POST", `/api/pos/orders/${order.id}/refund`, { items, reason, pin });
       if (!r.ok) return setError(r.error);
       setNote(`Refund ${formatRupiah(r.data.amount)} tercatat.${r.data.voucher === "deactivated" ? " Kode kiosk dinonaktifkan." : r.data.voucher === "already_used" ? " Perhatian: kode kiosk sudah dipakai pelanggan." : ""}`);
       router.refresh();
@@ -131,7 +134,7 @@ function OrderDialog({ order, hasPin, onClose }: { order: PosOrder; hasPin: bool
             <button type="button" disabled={pending || amount <= 0 || !reason.trim()} onClick={submit} className="btn btn-primary px-6 py-3 text-[14.5px] disabled:opacity-50">{pending && <Spinner />}Proses refund</button>
           </div>
         )}
-        <div className="mt-4 flex justify-end"><Link href={`/struk-kasir/${order.id}`} target="_blank" className="text-[13px] font-semibold text-accent hover:underline">Lihat / cetak struk →</Link></div>
+        <div className="mt-4 flex justify-end"><Link href={`${receipt}/${order.id}`} target="_blank" className="text-[13px] font-semibold text-accent hover:underline">Lihat / cetak struk →</Link></div>
       </div>
     </div>
   );

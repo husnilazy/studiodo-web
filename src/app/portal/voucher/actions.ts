@@ -12,7 +12,15 @@ export type VoucherInput = {
   discountValue: number;
   maxUses: number | null;
   expiresAt: string | null; // YYYY-MM-DD, end of that day (WIB)
+  boothScope?: "all" | "selected";
+  boothIds?: string[];
 };
+
+/** Which booths may use the code. The API checks every id belongs to the signed-in tenant. */
+function boothScope(input: { boothScope?: string; boothIds?: unknown }) {
+  if (input.boothScope !== "selected") return { boothScope: "all" as const, boothIds: [] as string[] };
+  return { boothScope: "selected" as const, boothIds: (Array.isArray(input.boothIds) ? input.boothIds : []).map(String).filter((id) => UUID.test(id)).slice(0, 200) };
+}
 
 function body(input: VoucherInput) {
   const discountType = input.discountType === "fixed" || input.discountType === "free" ? input.discountType : "percent";
@@ -25,7 +33,7 @@ function body(input: VoucherInput) {
 export async function createVoucherAction(input: VoucherInput): Promise<ActionResult> {
   const code = String(input.code ?? "").trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 40);
   if (!code) return { ok: false, error: "Kode voucher wajib diisi (huruf, angka, - atau _)." };
-  const result = await portalCall("POST", "/api/vouchers", { code, ...body(input) });
+  const result = await portalCall("POST", "/api/vouchers", { code, ...body(input), ...boothScope(input) });
   if (!result.ok) return { ok: false, error: result.error };
   revalidatePath("/portal/voucher");
   return { ok: true, data: undefined };
@@ -34,7 +42,7 @@ export async function createVoucherAction(input: VoucherInput): Promise<ActionRe
 export async function bulkVouchersAction(input: VoucherInput & { count: number; codePrefix: string }): Promise<ActionResult<string[]>> {
   const count = Math.floor(Number(input.count) || 0);
   if (count < 1 || count > 200) return { ok: false, error: "Jumlah voucher harus antara 1 dan 200." };
-  const result = await portalCall<{ codes: { code: string }[] }>("POST", "/api/vouchers/bulk", { ...body(input), count, codePrefix: String(input.codePrefix ?? "PROMO").slice(0, 12) });
+  const result = await portalCall<{ codes: { code: string }[] }>("POST", "/api/vouchers/bulk", { ...body(input), ...boothScope(input), count, codePrefix: String(input.codePrefix ?? "PROMO").slice(0, 12) });
   if (!result.ok) return { ok: false, error: result.error };
   revalidatePath("/portal/voucher");
   return { ok: true, data: result.data.codes.map((c) => c.code) };
@@ -43,6 +51,14 @@ export async function bulkVouchersAction(input: VoucherInput & { count: number; 
 export async function setVoucherActiveAction(id: string, active: boolean): Promise<ActionResult> {
   if (!UUID.test(id)) return { ok: false, error: "Voucher tidak valid." };
   const result = await portalCall("PATCH", `/api/vouchers/${id}`, { active: Boolean(active) });
+  if (!result.ok) return { ok: false, error: result.error };
+  revalidatePath("/portal/voucher");
+  return { ok: true, data: undefined };
+}
+
+export async function setVoucherBoothsAction(id: string, scope: { boothScope: "all" | "selected"; boothIds: string[] }): Promise<ActionResult> {
+  if (!UUID.test(id)) return { ok: false, error: "Voucher tidak valid." };
+  const result = await portalCall("PATCH", `/api/vouchers/${id}`, boothScope(scope));
   if (!result.ok) return { ok: false, error: result.error };
   revalidatePath("/portal/voucher");
   return { ok: true, data: undefined };
